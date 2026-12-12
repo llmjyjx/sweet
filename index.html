@@ -195,7 +195,7 @@ p{font-size:14px;line-height:1.95;color:#6F585D;margin:0 0 10px}
 </style>
 </head>
 <body data-page-node-id="IAwOyz7cHmy7HLEdlGI278">
-<audio data-page-node-id="DaifWSau8mWBBcMKyGeMGR" autoplay hidden id="bgmAudio" loop playsinline preload="auto" src="https://workbuddy-space-static.codebuddy.work/image/nsQEhb6y9gv3CHlOYohQXt.mp3"></audio>
+<audio data-page-node-id="DaifWSau8mWBBcMKyGeMGR" autoplay hidden id="bgmAudio" loop playsinline preload="auto" src="bgm.mp3"></audio>
 <div data-page-node-id="KMupBRFoioSrd1HzfCyjla" aria-hidden="true" class="glow a"></div>
 <div data-page-node-id="GUJ0ESemJzIvYmzIVLAr5P" aria-hidden="true" class="glow b"></div>
 
@@ -318,8 +318,8 @@ p{font-size:14px;line-height:1.95;color:#6F585D;margin:0 0 10px}
   /* ============ 可配置项 ============ */
   var TOTAL_DAYS = 60;         // 最佳使用时长（天）· 两个月
   var MUSIC_MINUTES = 30;      // 背景音乐自动停止时长（分钟）
-  var MUSIC_URL = 'https://workbuddy-space-static.codebuddy.work/image/nsQEhb6y9gv3CHlOYohQXt.mp3'; // 主音源：用户上传的国内COS直链（12月11日.mp3）
-  var FALLBACK_URL = 'https://workbuddy-space-static.codebuddy.work/image/nsQEhb6y9gv3CHlOYohQXt.mp3'; // 备用音源：稳定CDN，主链接过期时自动切换
+  var MUSIC_URL = 'bgm.mp3'; // 主音源：压缩版音乐（随站点一起部署，487K，加载快、不过期）
+  var FALLBACK_URL = 'https://workbuddy-space-static.codebuddy.work/image/nsQEhb6y9gv3CHlOYohQXt.mp3'; // 备用音源：原稳定CDN，主音源异常时自动切换
   var currentSrc = MUSIC_URL;      // 当前实际使用的音源
   var mm0 = location.search.match(/[?&]music=([^&]+)/);  // ?music= 覆盖主源
   if (mm0) { try { MUSIC_URL = decodeURIComponent(mm0[1]); } catch (e) {} }

@@ -324,6 +324,15 @@ p{font-size:14px;line-height:1.95;color:#6F585D;margin:0 0 10px}
   var mm0 = location.search.match(/[?&]music=([^&]+)/);  // ?music= 覆盖主源
   if (mm0) { try { MUSIC_URL = decodeURIComponent(mm0[1]); } catch (e) {} }
   var TOTAL_MS = TOTAL_DAYS * 24 * 60 * 60 * 1000;
+
+  /* ===== 云端共享计时（腾讯云开发 CloudBase）· 香囊一物一码 =====
+     - 网址带 ?id=香囊编号 时启用：激活时间存云端，所有人扫码共享同一个起点
+     - 无 id 时自动降级为原来的本地 localStorage 逻辑，不影响直接访问 */
+  var SACHET_ID = (function(){ var m = location.search.match(/[?&]id=([^&]+)/); return m ? decodeURIComponent(m[1]) : ''; })();
+  var CLOUD_ENV = 'statutory-kangaroo-d7cw53dcdee87';
+  var CLOUD_SDK = 'https://static.cloudbase.net/cloudbase-js-sdk/1.7.1/cloudbase.full.js';
+  var cloudDB = null, cloudReady = false;
+
   var CAPS = ['安神颈枕 · 秦巴一夜','舒缓镇痛腰枕 · 以热熨寒'];
   var SHORT = { '1':'安神颈枕', '2':'舒缓镇痛腰枕' };
 
@@ -342,10 +351,74 @@ p{font-size:14px;line-height:1.95;color:#6F585D;margin:0 0 10px}
   }
   function storeKey(){ return 'xn_p' + current + '_start_v1'; }
   function readStart(){
-    try { var v = window.localStorage.getItem(storeKey()); return v ? parseInt(v,10) : 0; }
+    try {
+      if (SACHET_ID) {
+        var cv = window.localStorage.getItem('xn_cloud_' + SACHET_ID);
+        return cv ? parseInt(cv, 10) : 0;   // 有 id 但未同步到云端时间前，视为未开始
+      }
+      var v = window.localStorage.getItem(storeKey()); return v ? parseInt(v,10) : 0;
+    }
     catch (e) { return 0; }
   }
   function writeStart(v){ try { window.localStorage.setItem(storeKey(), '' + v); } catch (e) {} }
+
+  /* ============ 云端共享激活时间（香囊一物一码） ============
+     有 SACHET_ID：readStart 返回云端时间；无 id：保持本地逻辑 */
+  var cloudReadyPromise = null;
+  function loadCloudSDK(){
+    if (window.cloudbase) return Promise.resolve(true);
+    return new Promise(function(resolve){
+      var s = document.createElement('script'); s.src = CLOUD_SDK; s.async = true;
+      s.onload = function(){ resolve(!!window.cloudbase); };
+      s.onerror = function(){ resolve(false); };
+      document.head.appendChild(s);
+    });
+  }
+  function initCloud(){
+    if (!SACHET_ID || cloudReadyPromise) return cloudReadyPromise || Promise.resolve(false);
+    cloudReadyPromise = loadCloudSDK().then(function(ok){
+      if (!ok) return false;
+      try {
+        var app = window.cloudbase.init({ env: CLOUD_ENV });
+        var auth = app.auth();
+        return Promise.resolve(auth.getLoginState()).then(function(state){
+          if (state) return state;
+          return auth.signInAnonymously();
+        }).then(function(){
+          cloudDB = app.database();
+          cloudReady = true;
+          return true;
+        });
+      } catch (e) { return false; }
+    }).catch(function(){ return false; });
+    return cloudReadyPromise;
+  }
+  function cloudGet(cb){
+    if (!cloudReady) { cb(0); return; }
+    try {
+      cloudDB.collection('sachet').where({ _id: SACHET_ID }).get().then(function(res){
+        var d = res.data && res.data[0];
+        cb(d && d.activatedAt ? d.activatedAt : 0);
+      }).catch(function(){ cb(0); });
+    } catch (e) { cb(0); }
+  }
+  function cloudSet(ts, cb){
+    if (!cloudReady) { cb && cb(false); return; }
+    try {
+      // add 指定 _id：若已存在会失败，天然保证「首个扫描者激活」唯一性
+      cloudDB.collection('sachet').add({ _id: SACHET_ID, activatedAt: ts }).then(function(){ cb && cb(true); })
+        .catch(function(){ cb && cb(false); });
+    } catch (e) { cb && cb(false); }
+  }
+  // 用云端时间覆盖本地缓存，使后续同步 readStart() 读到权威值
+  function adoptCloudTime(ts){
+    if (!ts) return;
+    try {
+      if (SACHET_ID) window.localStorage.setItem('xn_cloud_' + SACHET_ID, '' + ts);
+      else writeStart(ts);
+    } catch (e) {}
+  }
+
   function showToast(msg){
     var t = $('toast'); t.textContent = msg; t.classList.add('show');
     window.setTimeout(function(){ t.classList.remove('show'); }, 2300);
@@ -369,7 +442,7 @@ p{font-size:14px;line-height:1.95;color:#6F585D;margin:0 0 10px}
     }
     $('introScroll').scrollTop = 0;
     go(current === '2' ? 1 : 0);
-    try { window.history.replaceState(null, '', '?p=' + current); } catch (e) {}
+    try { window.history.replaceState(null, '', '?p=' + current + (SACHET_ID ? '&id=' + encodeURIComponent(SACHET_ID) : '')); } catch (e) {}
     render();
   }
   for (var s = 0; s < switchBtns.length; s++) {
@@ -458,7 +531,20 @@ p{font-size:14px;line-height:1.95;color:#6F585D;margin:0 0 10px}
   $('startBtn').addEventListener('click', function(){
     if (readStart()) return;  // 仅可开始一次
     this.disabled = true;
-    writeStart(Date.now()); render(); showToast('已开始使用，愿药香伴你入眠');
+    var ts = Date.now();
+    if (SACHET_ID) {
+      // 香囊模式：写入云端，让所有人共享同一个激活时间；首个写入者生效
+      initCloud().then(function(ok){
+        if (!ok) { adoptCloudTime(ts); render(); showToast('已开始使用，愿药香伴你入眠'); return; }
+        cloudSet(ts, function(saved){
+          if (!saved) { cloudGet(function(t){ if (t) adoptCloudTime(t); }); }  // 别人已激活，以云端为准
+          else adoptCloudTime(ts);
+          render(); showToast('已开始使用，愿药香伴你入眠');
+        });
+      });
+    } else {
+      writeStart(ts); render(); showToast('已开始使用，愿药香伴你入眠');
+    }
   });
 
   /* ============ 背景音乐：唱片旋转 + 音符跳动 + 由强减弱 + 30 分钟自动停止 ============ */
@@ -669,6 +755,15 @@ p{font-size:14px;line-height:1.95;color:#6F585D;margin:0 0 10px}
   wantPlaying = true; updateMusicUI();
   tryStart();
   if (!playing) bindUnlock();
+  /* 香囊模式：启动后从云端拉取共享激活时间，覆盖本地显示（后来扫码者看到同一时间） */
+  if (SACHET_ID) {
+    initCloud().then(function(ok){
+      if (!ok) return;
+      cloudGet(function(ts){
+        if (ts) { adoptCloudTime(ts); render(); }
+      });
+    });
+  }
   /* 切回前台或浏览器随后允许自动播放时立即补播 */
   function retryMusic(){ if (!playing && wantPlaying && !userPaused) tryStart(); }
   document.addEventListener('visibilitychange', function(){ if (!document.hidden) retryMusic(); });

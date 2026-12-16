@@ -393,21 +393,35 @@ p{font-size:14px;line-height:1.95;color:#6F585D;margin:0 0 10px}
     }).catch(function(){ return false; });
     return cloudReadyPromise;
   }
+  // 读取香囊文档：返回 {ok, exists, activatedAt}
+  //  ok=false 表示云端不可用（调用方按本地降级处理）
   function cloudGet(cb){
-    if (!cloudReady) { cb(0); return; }
+    if (!cloudReady) { cb({ ok:false }); return; }
     try {
       cloudDB.collection('sachet').where({ _id: SACHET_ID }).get().then(function(res){
         var d = res.data && res.data[0];
-        cb(d && d.activatedAt ? d.activatedAt : 0);
-      }).catch(function(){ cb(0); });
-    } catch (e) { cb(0); }
+        cb({ ok:true, exists:!!d, activatedAt:(d && d.activatedAt) || 0 });
+      }).catch(function(){ cb({ ok:false }); });
+    } catch (e) { cb({ ok:false }); }
   }
-  function cloudSet(ts, cb){
+  // 首次登记：插入一条 activatedAt=0 的文档（表示已登记但未开始）
+  function cloudInit(cb){
     if (!cloudReady) { cb && cb(false); return; }
     try {
-      // add 指定 _id：若已存在会失败，天然保证「首个扫描者激活」唯一性
-      cloudDB.collection('sachet').add({ _id: SACHET_ID, activatedAt: ts }).then(function(){ cb && cb(true); })
-        .catch(function(){ cb && cb(false); });
+      cloudDB.collection('sachet').add({ _id: SACHET_ID, activatedAt: 0, createdAt: Date.now() })
+        .then(function(){ cb && cb(true); })
+        .catch(function(){ cb && cb(false); }); // 已存在也算登记完成
+    } catch (e) { cb && cb(false); }
+  }
+  // 开始计时：仅当 activatedAt=0 时写入时间戳，保证「第一个点开始的人」生效
+  function cloudActivate(ts, cb){
+    if (!cloudReady) { cb && cb(false); return; }
+    try {
+      cloudDB.collection('sachet').where({ _id: SACHET_ID, activatedAt: 0 })
+        .update({ activatedAt: ts }).then(function(res){
+          var won = !!(res && (res.updated > 0 || (res.stats && res.stats.updated > 0)));
+          cb && cb(won);
+        }).catch(function(){ cb && cb(false); });
     } catch (e) { cb && cb(false); }
   }
   // 用云端时间覆盖本地缓存，使后续同步 readStart() 读到权威值
@@ -529,21 +543,21 @@ p{font-size:14px;line-height:1.95;color:#6F585D;margin:0 0 10px}
     tick = window.setInterval(updateCountdown, 1000);
   }
   $('startBtn').addEventListener('click', function(){
-    if (readStart()) return;  // 仅可开始一次
-    this.disabled = true;
+    if (readStart()) return;  // 已开始则不可重复
+    var btn = this;
     var ts = Date.now();
     if (SACHET_ID) {
-      // 香囊模式：写入云端，让所有人共享同一个激活时间；首个写入者生效
+      // 香囊模式：条件写入激活时间，仅第一个点开始的人生效
       initCloud().then(function(ok){
-        if (!ok) { adoptCloudTime(ts); render(); showToast('已开始使用，愿药香伴你入眠'); return; }
-        cloudSet(ts, function(saved){
-          if (!saved) { cloudGet(function(t){ if (t) adoptCloudTime(t); }); }  // 别人已激活，以云端为准
-          else adoptCloudTime(ts);
-          render(); showToast('已开始使用，愿药香伴你入眠');
+        if (!ok) { btn.disabled = true; adoptCloudTime(ts); render(); showToast('已开始使用，愿药香伴你入眠'); return; }
+        cloudActivate(ts, function(won){
+          if (won) { adoptCloudTime(ts); }
+          else { cloudGet(function(d){ if (d.ok && d.activatedAt) adoptCloudTime(d.activatedAt); }); } // 别人已激活，以云端为准
+          btn.disabled = true; render(); showToast('已开始使用，愿药香伴你入眠');
         });
       });
     } else {
-      writeStart(ts); render(); showToast('已开始使用，愿药香伴你入眠');
+      btn.disabled = true; writeStart(ts); render(); showToast('已开始使用，愿药香伴你入眠');
     }
   });
 
@@ -755,12 +769,17 @@ p{font-size:14px;line-height:1.95;color:#6F585D;margin:0 0 10px}
   wantPlaying = true; updateMusicUI();
   tryStart();
   if (!playing) bindUnlock();
-  /* 香囊模式：启动后从云端拉取共享激活时间，覆盖本地显示（后来扫码者看到同一时间） */
+  /* 香囊模式：启动后读云端文档
+     ① 无文档 → 插入一条 activatedAt=0 的未开始记录，显示开始按钮
+     ② 有文档且已激活 → 采用云端激活时间，所有人看到同一倒计时
+     ③ 有文档但未激活 → 保持开始按钮，等待点击 */
   if (SACHET_ID) {
     initCloud().then(function(ok){
-      if (!ok) return;
-      cloudGet(function(ts){
-        if (ts) { adoptCloudTime(ts); render(); }
+      if (!ok) return;  // 云端不可用，保持本地逻辑
+      cloudGet(function(d){
+        if (!d.ok) return;
+        if (!d.exists) { cloudInit(function(){}); return; }       // 未登记 → 插入未开始记录
+        if (d.activatedAt) { adoptCloudTime(d.activatedAt); render(); } // 已开始 → 显示共享倒计时
       });
     });
   }

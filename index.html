@@ -383,7 +383,10 @@ p{font-size:14px;line-height:1.95;color:#6F585D;margin:0 0 10px}
         var auth = app.auth();
         return Promise.resolve(auth.getLoginState()).then(function(state){
           if (state) return state;
-          return auth.signInAnonymously();
+          // 该 SDK 版本匿名登录入口为 anonymousAuthProvider().signIn()
+          if (auth.anonymousAuthProvider) return auth.anonymousAuthProvider().signIn();
+          if (auth.signInAnonymously) return auth.signInAnonymously();
+          throw new Error('no anonymous sign-in api');
         }).then(function(){
           cloudDB = app.database();
           cloudReady = true;

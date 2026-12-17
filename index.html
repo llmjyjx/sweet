@@ -329,9 +329,9 @@ p{font-size:14px;line-height:1.95;color:#6F585D;margin:0 0 10px}
      - 网址带 ?id=香囊编号 时启用：激活时间存云端，所有人扫码共享同一个起点
      - 无 id 时自动降级为原来的本地 localStorage 逻辑，不影响直接访问 */
   var SACHET_ID = (function(){ var m = location.search.match(/[?&]id=([^&]+)/); return m ? decodeURIComponent(m[1]) : ''; })();
-  var CLOUD_ENV = 'statutory-kangaroo-d7cw53dcdee87';
-  var CLOUD_SDK = 'https://static.cloudbase.net/cloudbase-js-sdk/1.7.1/cloudbase.full.js';
-  var cloudDB = null, cloudReady = false;
+  var SB_URL = 'https://fzxkivnukfzgvvnzkksr.supabase.co';
+  var SB_KEY = 'sb_publishable_0oHlsgkDR58D4jBhacm6AA_4XMYruVd';
+  var cloudReady = false;
 
   var CAPS = ['安神颈枕 · 秦巴一夜','舒缓镇痛腰枕 · 以热熨寒'];
   var SHORT = { '1':'安神颈枕', '2':'舒缓镇痛腰枕' };
@@ -364,67 +364,55 @@ p{font-size:14px;line-height:1.95;color:#6F585D;margin:0 0 10px}
 
   /* ============ 云端共享激活时间（香囊一物一码） ============
      有 SACHET_ID：readStart 返回云端时间；无 id：保持本地逻辑 */
-  var cloudReadyPromise = null;
-  function loadCloudSDK(){
-    if (window.cloudbase) return Promise.resolve(true);
-    return new Promise(function(resolve){
-      var s = document.createElement('script'); s.src = CLOUD_SDK; s.async = true;
-      s.onload = function(){ resolve(!!window.cloudbase); };
-      s.onerror = function(){ resolve(false); };
-      document.head.appendChild(s);
-    });
+  // Supabase REST：无需加载 SDK，用 publishable key 直接 fetch
+  function sbHeaders(extra){
+    var h = { 'apikey': SB_KEY, 'Authorization': 'Bearer ' + SB_KEY, 'Content-Type': 'application/json' };
+    if (extra) { for (var k in extra) h[k] = extra[k]; }
+    return h;
   }
+  function sbUrl(query){ return SB_URL + '/rest/v1/sachet' + (query || ''); }
+  var cloudReadyPromise = null;
   function initCloud(){
-    if (!SACHET_ID || cloudReadyPromise) return cloudReadyPromise || Promise.resolve(false);
-    cloudReadyPromise = loadCloudSDK().then(function(ok){
-      if (!ok) return false;
-      try {
-        var app = window.cloudbase.init({ env: CLOUD_ENV });
-        var auth = app.auth();
-        return Promise.resolve(auth.getLoginState()).then(function(state){
-          if (state) return state;
-          // 该 SDK 版本匿名登录入口为 anonymousAuthProvider().signIn()
-          if (auth.anonymousAuthProvider) return auth.anonymousAuthProvider().signIn();
-          if (auth.signInAnonymously) return auth.signInAnonymously();
-          throw new Error('no anonymous sign-in api');
-        }).then(function(){
-          cloudDB = app.database();
-          cloudReady = true;
-          return true;
-        });
-      } catch (e) { return false; }
-    }).catch(function(){ return false; });
+    if (!SACHET_ID) return Promise.resolve(false);
+    cloudReady = true;  // publishable key 直连，无需登录
+    cloudReadyPromise = Promise.resolve(true);
     return cloudReadyPromise;
   }
-  // 读取香囊文档：返回 {ok, exists, activatedAt}
+  // 读取香囊记录：返回 {ok, exists, activatedAt}
   //  ok=false 表示云端不可用（调用方按本地降级处理）
   function cloudGet(cb){
-    if (!cloudReady) { cb({ ok:false }); return; }
     try {
-      cloudDB.collection('sachet').where({ _id: SACHET_ID }).get().then(function(res){
-        var d = res.data && res.data[0];
-        cb({ ok:true, exists:!!d, activatedAt:(d && d.activatedAt) || 0 });
-      }).catch(function(){ cb({ ok:false }); });
+      fetch(sbUrl('?id=eq.' + encodeURIComponent(SACHET_ID) + '&select=activated_at'), { headers: sbHeaders() })
+        .then(function(r){ if (!r.ok) throw new Error('http ' + r.status); return r.json(); })
+        .then(function(arr){
+          var d = arr && arr[0];
+          cb({ ok:true, exists:!!d, activatedAt:(d && d.activated_at) || 0 });
+        })
+        .catch(function(){ cb({ ok:false }); });
     } catch (e) { cb({ ok:false }); }
   }
-  // 首次登记：插入一条 activatedAt=0 的文档（表示已登记但未开始）
+  // 首次登记：插入 activated_at=0 的未开始记录（重复插入忽略，幂等）
   function cloudInit(cb){
-    if (!cloudReady) { cb && cb(false); return; }
     try {
-      cloudDB.collection('sachet').add({ _id: SACHET_ID, activatedAt: 0, createdAt: Date.now() })
-        .then(function(){ cb && cb(true); })
-        .catch(function(){ cb && cb(false); }); // 已存在也算登记完成
+      fetch(sbUrl(''), {
+        method:'POST',
+        headers: sbHeaders({ 'Prefer':'return=minimal,resolution=ignore-duplicates' }),
+        body: JSON.stringify({ id: SACHET_ID, activated_at: 0, created_at: Date.now() })
+      }).then(function(r){ cb && cb(r.ok || r.status === 409); })
+        .catch(function(){ cb && cb(false); });
     } catch (e) { cb && cb(false); }
   }
-  // 开始计时：仅当 activatedAt=0 时写入时间戳，保证「第一个点开始的人」生效
+  // 开始计时：仅当 activated_at=0 时写入时间戳，保证「第一个点开始的人」生效
+  // 用查询条件 activated_at=eq.0 + RLS 更新策略双重保证；返回数组非空即写入成功
   function cloudActivate(ts, cb){
-    if (!cloudReady) { cb && cb(false); return; }
     try {
-      cloudDB.collection('sachet').where({ _id: SACHET_ID, activatedAt: 0 })
-        .update({ activatedAt: ts }).then(function(res){
-          var won = !!(res && (res.updated > 0 || (res.stats && res.stats.updated > 0)));
-          cb && cb(won);
-        }).catch(function(){ cb && cb(false); });
+      fetch(sbUrl('?id=eq.' + encodeURIComponent(SACHET_ID) + '&activated_at=eq.0'), {
+        method:'PATCH',
+        headers: sbHeaders({ 'Prefer':'return=representation' }),
+        body: JSON.stringify({ activated_at: ts })
+      }).then(function(r){ if (!r.ok) throw new Error('http ' + r.status); return r.json(); })
+        .then(function(arr){ cb && cb(!!(arr && arr.length > 0)); })
+        .catch(function(){ cb && cb(false); });
     } catch (e) { cb && cb(false); }
   }
   // 用云端时间覆盖本地缓存，使后续同步 readStart() 读到权威值
